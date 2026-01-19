@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Мой вишлист</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #fdf6f0;
+      --card-bg: #fffaf7;
+      --text: #5a4a42;
+      --accent: #e8c3b9;
+      --reserved: rgba(0,0,0,0.4);
+    }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+      max-width: 500px;
+      margin: 0 auto;
+    }
+    .header { text-align: center; margin-bottom: 24px; }
+    input, textarea, button {
+      width: 100%;
+      padding: 12px;
+      margin: 8px 0;
+      border: 1px solid #e0c9c2;
+      border-radius: 12px;
+      background: var(--card-bg);
+      font-size: 16px;
+      box-sizing: border-box;
+    }
+    button {
+      background: var(--accent);
+      color: white;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+
+    .item {
+      background: white;
+      border-radius: 12px;
+      padding: 12px;
+      margin: 16px 0;
+      position: relative;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
+    }
+    .item img {
+      width: 100%;
+      border-radius: 8px;
+      display: block;
+    }
+    .reserved-overlay {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: var(--reserved);
+      border-radius: 12px;
+      pointer-events: none;
+    }
+    .reserved-label {
+      position: absolute;
+      bottom: 8px;
+      left: 12px;
+      color: white;
+      font-weight: bold;
+      text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+    }
+    .owner-info {
+      font-size: 0.9em;
+      color: #8a7a72;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>✨ Мой вишлист</h1>
+    <div id="mode"></div>
+  </div>
+
+  <!-- Только для владельца -->
+  <div id="creator-form" style="display:none;">
+    <input type="url" id="url" placeholder="Ссылка на товар (WB, Ozon, Я.Маркет)" />
+    <textarea id="note" placeholder="Например: «Моё любимое полотенце»" rows="2"></textarea>
+    <button onclick="addItem()">+ Добавить подарок</button>
+  </div>
+
+  <div id="items-container"></div>
+
+  <script>
+    const BACKEND_URL = "https://wishlist-backend-no20.onrender.com";
+
+    const tg = Telegram.WebApp;
+    tg.expand();
+    tg.setHeaderColor('#fdf6f0');
+    tg.setBottomBarColor('#fdf6f0');
+
+    const user = tg.initDataUnsafe?.user;
+    if (!user) {
+      alert("Откройте из Telegram!");
+      tg.close();
+    }
+
+    let ownerId = null;
+    let isOwner = false;
+
+    loadWishlist();
+
+    async function loadWishlist() {
+      try {
+        const res = await fetch(BACKEND_URL + "/api/items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ initData: tg.initData })
+        });
+        const data = await res.json();
+
+        if (!data.success) throw new Error(data.error || "Ошибка загрузки");
+
+        ownerId = data.owner_id;
+        isOwner = String(user.id) === String(ownerId);
+
+        document.getElementById("mode").textContent = 
+          isOwner ? "Ты создаешь список 🎁" : `Вишлист пользователя ${data.owner_name}`;
+
+        if (isOwner) {
+          document.getElementById("creator-form").style.display = "block";
+        }
+
+        renderItems(data.items || []);
+      } catch (err) {
+        console.error(err);
+        alert("Не удалось загрузить вишлист");
+        tg.close();
+      }
+    }
+
+    async function addItem() {
+      const url = document.getElementById("url").value.trim();
+      const note = document.getElementById("note").value.trim();
+      if (!url) return alert("Вставьте ссылку");
+
+      try {
+        const res = await fetch(BACKEND_URL + "/api/parse", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, initData: tg.initData })
+        });
+        const parsed = await res.json();
+        if (!parsed.success) throw new Error(parsed.error || "Не удалось распарсить");
+
+        await fetch(BACKEND_URL + "/api/items/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...parsed,
+            note,
+            initData: tg.initData
+          })
+        });
+
+        document.getElementById("url").value = "";
+        document.getElementById("note").value = "";
+        loadWishlist();
+      } catch (err) {
+        alert("Ошибка: " + (err.message || err));
+      }
+    }
+
+    async function reserveItem(itemId) {
+      if (!confirm("Точно хочешь подарить это?")) return;
+
+      try {
+        const res = await fetch(BACKEND_URL + "/api/reserve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ item_id: itemId, initData: tg.initData })
+        });
+        const result = await res.json();
+        if (!result.success) throw new Error(result.error || "Не получилось");
+
+        loadWishlist();
+        tg.showPopup({ title: "🎁 Ура!", message: "Ты зарезервировал подарок!" });
+      } catch (err) {
+        alert("Не получилось: " + (err.message || err));
+      }
+    }
+
+    function renderItems(items) {
+      const container = document.getElementById("items-container");
+      container.innerHTML = "";
+
+      items.forEach(item => {
+        const isReserved = !!item.reserved_by;
+        const canReserve = !isOwner && !isReserved;
+
+        const div = document.createElement("div");
+        div.className = "item";
+        div.innerHTML = `
+          <strong>${item.title || "Без названия"}</strong><br>
+          ${item.price ? `<b>${item.price}</b><br>` : ""}
+          ${item.note ? `"${item.note}"<br>` : ""}
+          <div style="position:relative;">
+            ${item.image ? `<img src="${item.image}" alt="Товар">` : "<i>Нет фото</i>"}
+            ${isReserved ? 
+              `<div class="reserved-overlay"></div><div class="reserved-label">Забронировано</div>` : 
+              ""
+            }
+          </div>
+          ${isOwner && isReserved ? 
+            `<div class="owner-info">Забронировал(а): ${item.reserved_name || "—"} </div>` : 
+            ""
+          }
+          ${canReserve ? 
+            `<button onclick="reserveItem('${item.id}')">Я дарю это!</button>` : 
+            ""
+          }
+        `;
+        container.appendChild(div);
+      });
+    }
+  </script>
+</body>
+</html>
